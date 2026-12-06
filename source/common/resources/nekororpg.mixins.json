@@ -1,0 +1,24 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.xardas.nekororpg.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "AbstractHorseMixin",
+    "AnimalMixin",
+    "AnvilMenuMixin",
+    "BlockMixin",
+    "BlockStateBaseMixin",
+    "BlockItemMixin",
+    "FishingRodHookedTriggerMixin",
+    "ItemStackMixin",
+    "LivingEntityMixin",
+    "PlayerMixin",
+    "ServerPlayerGameModeMixin",
+    "ServerPlayerMixin",
+    "TamableAnimalMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

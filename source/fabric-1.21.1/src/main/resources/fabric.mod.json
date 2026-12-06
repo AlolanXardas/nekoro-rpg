@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "nekororpg",
+  "version": "${version}",
+  "name": "Nekoro RPG",
+  "description": "Skills with levels that grow from mining, farming, fighting, crafting, Pokemon training and more.",
+  "authors": [
+    "Alolan Xardas"
+  ],
+  "license": "MIT",
+  "icon": "assets/nekororpg/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.xardas.nekororpg.fabric.NekoroRPGFabric"
+    ],
+    "client": [
+      "dev.xardas.nekororpg.fabric.NekoroRPGFabricClient"
+    ]
+  },
+  "mixins": [
+    "nekororpg.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "1.21.1",
+    "java": ">=21",
+    "fabric-api": "*",
+    "nekorolibrary": ">=2"
+  }
+}
