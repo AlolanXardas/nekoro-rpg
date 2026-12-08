@@ -73,7 +73,7 @@ public final class TalentState {
             Map<String, List<Active>> map = new HashMap<>();
             for (TalentDef def : talents.all()) {
                 int rank = Math.min(rank(def.id), def.ranks);
-                if (rank > 0 && isOn(def.id)) map.computeIfAbsent(def.effect, e -> new ArrayList<>()).add(new Active(def, rank));
+                if (rank > 0 && isOn(def.id) && def.blocked.isEmpty()) map.computeIfAbsent(def.effect, e -> new ArrayList<>()).add(new Active(def, rank));
             }
             byEffect = map;
             builtFor = talents;

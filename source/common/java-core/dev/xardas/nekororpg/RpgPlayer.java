@@ -37,6 +37,8 @@ public final class RpgPlayer {
     private final double[] xp = new double[Skill.ALL.length];
     private final TalentState talents = new TalentState();
     private final List<Applied> applied = new ArrayList<>();
+    /** Effects given by potion talents right now (TalentEffects.potions). */
+    private final java.util.Set<Holder<net.minecraft.world.effect.MobEffect>> talentPotions = new java.util.HashSet<>();
     private boolean dirty = true;
     private boolean attributesDirty = true;
     /** Talent changes and /skills are sent on the next tick, XP only once a second. */
@@ -124,9 +126,7 @@ public final class RpgPlayer {
         if (!SkillsConfig.get().enabled(def.skill)) return "skill_off";
         if (rank >= def.ranks) return "max";
         if (level(def.skill) < def.level(rank + 1)) return "level";
-        for (TalentDef.Requirement req : def.requires) {
-            if (talents.rank(req.id()) < req.rank()) return "requires";
-        }
+        if (!Talents.get().linksMet(talents, def)) return "requires";
         if (freePoints(def.skill) < def.cost(rank + 1)) return "points";
         return null;
     }
@@ -147,9 +147,26 @@ public final class RpgPlayer {
         talentsChanged();
     }
 
-    public void reset(Skill skill) {
-        if (!Talents.get().allowReset) return;
-        talents.clear(Talents.get(), skill);
+    /** Takes back a skill's talents after paying the reset cost (creative players pay nothing). */
+    public void reset(ServerPlayer player, Skill skill) {
+        Talents all = Talents.get();
+        if (!all.allowReset || talents.spent(all, skill) <= 0) return;
+        Talents.ResetCost cost = all.resetCost(skill);
+        int amount = player.getAbilities().instabuild ? 0 : cost.amount(level(skill));
+        net.minecraft.world.item.Item item = cost.itemType();
+        if (amount > 0 && item != net.minecraft.world.item.Items.AIR) {
+            var inventory = player.getInventory();
+            if (inventory.countItem(item) < amount) {
+                player.sendSystemMessage(Component.translatableWithFallback("nekororpg.talents.reset_missing",
+                        "Taking back these talents costs %s x %s.", amount, new net.minecraft.world.item.ItemStack(item).getHoverName())
+                        .withStyle(ChatFormatting.RED));
+                return;
+            }
+            inventory.clearOrCountMatchingItems(stack -> stack.is(item), amount, player.inventoryMenu.getCraftSlots());
+            player.containerMenu.broadcastChanges();
+            player.inventoryMenu.slotsChanged(inventory);
+        }
+        talents.clear(all, skill);
         talentsChanged();
     }
 
@@ -171,6 +188,14 @@ public final class RpgPlayer {
         if (airJumps > 0 && (player.onGround() || player.isInWater() || player.onClimbable() || player.getAbilities().flying)) airJumps = 0;
         if (attributesDirty || attributeGeneration != configGeneration) applyAttributes(player);
         boolean second = ++tick % 20 == 0;
+        if (!player.isSpectator()) {
+            dev.xardas.nekororpg.talent.TalentEffects.fishing(player);
+            if (second) {
+                dev.xardas.nekororpg.talent.TalentEffects.potions(player, talentPotions);
+                dev.xardas.nekororpg.talent.TalentEffects.growth(player);
+                dev.xardas.nekororpg.talent.TalentEffects.repair(player);
+            }
+        }
         if (!second && !syncNow) return;
         if (second) agility(player);
         // talent changes are sent at once, so the screen answers a click without waiting
@@ -242,7 +267,7 @@ public final class RpgPlayer {
         tag.putDouble("per_level", config.perLevel);
         tag.put("talents", talents.save());
         // the trees only after joining and when talents.json changed
-        if (sentGeneration != configGeneration) tag.putString("talent_defs", Talents.get().json);
+        if (sentGeneration != configGeneration) tag.putByteArray("talent_defs", Talents.get().packed());
         if (open) tag.putBoolean("open", true);
         Platform.INSTANCE.sendToPlayer(player, new RpgPayload(tag));
         open = false;

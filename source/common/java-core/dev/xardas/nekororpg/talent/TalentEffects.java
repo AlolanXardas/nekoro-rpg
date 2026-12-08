@@ -32,6 +32,9 @@ import dev.xardas.nekororpg.placed.PlacedBlocks;
 
 /** What learned talents do. Called by the mixins; everything but breaking speed runs on the server only. */
 public final class TalentEffects {
+    /** Upper limits whatever talents.json says, so a typo in the tree editor cannot freeze the server. */
+    public static final int MAX_AREA_DEPTH = 16, MAX_VEIN = 1024, MAX_AIR_JUMPS = 10;
+
     /** The own player's talents in his game, as the server sent them (set by ClientRpg). */
     public static TalentState clientState;
     public static Talents clientTalents;
@@ -43,6 +46,10 @@ public final class TalentEffects {
     private static boolean replantPending;
     /** True while the vein miner breaks the extra blocks, so they do not start veins of their own. */
     private static boolean veining;
+    /** The player whose extra area / vein blocks are breaking now: their items and XP orbs go to his feet. */
+    private static ServerPlayer dropsTo;
+    /** The player whose area or vein miner is breaking extra blocks right now (their hunger counts as breaking). */
+    private static ServerPlayer extraFor;
 
     private TalentEffects() { }
 
@@ -143,13 +150,16 @@ public final class TalentEffects {
      */
     private static void area(ServerPlayer player, ServerLevel level, BlockPos start, BlockState state,
                              net.minecraft.core.Direction face) {
-        int depth = (int) Math.round(total(player, "area_miner", def -> def.matches(state)));
+        // capped whatever talents.json says (an editor value of 999999 froze the server loading chunks, 2026-12-06)
+        int depth = (int) Math.min(MAX_AREA_DEPTH, Math.round(total(player, "area_miner", def -> def.matches(state))));
         // instantly broken blocks (grass, flowers) do not start an area
         if (depth <= 0 || state.getDestroySpeed(level, start) <= 0) return;
         float hardness = state.getDestroySpeed(level, start);
         net.minecraft.core.Direction.Axis axis = face.getAxis();
         net.minecraft.core.Direction into = face.getOpposite();
         veining = true;
+        extraFor = player;
+        dropsTo = Talents.get().extraDropsAtPlayer ? player : null;
         try {
             for (int d = 0; d < depth; d++) {
                 for (int a = -1; a <= 1; a++) {
@@ -161,6 +171,7 @@ public final class TalentEffects {
                             case Z -> start.offset(a, b, 0);
                         };
                         p = p.relative(into, d);
+                        if (!level.isLoaded(p)) continue;
                         BlockState there = level.getBlockState(p);
                         if (there.isAir() || there.hasBlockEntity() || !there.is(state.getBlock())) continue;
                         float h = there.getDestroySpeed(level, p);
@@ -174,7 +185,19 @@ public final class TalentEffects {
             }
         } finally {
             veining = false;
+            extraFor = null;
+            dropsTo = null;
         }
+    }
+
+    /** ServerLevel.addFreshEntity: an item or XP orb of an extra area / vein block is put at the player's feet. */
+    public static void moveDrop(ServerLevel level, Entity entity) {
+        ServerPlayer player = dropsTo;
+        if (player == null || player.level() != level) return;
+        if (!(entity instanceof net.minecraft.world.entity.item.ItemEntity)
+                && !(entity instanceof net.minecraft.world.entity.ExperienceOrb)) return;
+        entity.setPos(player.getX(), player.getY(), player.getZ());
+        entity.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
     }
 
     /** The hunger of one extra block broken by the area or vein miner (talents.json extra_block_exhaustion). */
@@ -188,7 +211,7 @@ public final class TalentEffects {
     }
 
     private static void vein(ServerPlayer player, ServerLevel level, BlockPos start, BlockState state) {
-        int limit = (int) Math.round(total(player, "vein_miner", def -> def.matches(state)));
+        int limit = (int) Math.min(MAX_VEIN, Math.round(total(player, "vein_miner", def -> def.matches(state))));
         if (limit <= 0) return;
         boolean crop = age(state) != null;
         Block block = state.getBlock();
@@ -198,6 +221,8 @@ public final class TalentEffects {
         queue.add(start);
         int broken = 0;
         veining = true;
+        extraFor = player;
+        dropsTo = Talents.get().extraDropsAtPlayer ? player : null;
         try {
             while (!queue.isEmpty() && broken < limit) {
                 BlockPos at = queue.poll();
@@ -206,6 +231,7 @@ public final class TalentEffects {
                     if (seen.contains(next)) continue;
                     BlockPos p = next.immutable();
                     seen.add(p);
+                    if (!level.isLoaded(p)) continue;
                     BlockState there = level.getBlockState(p);
                     if (!there.is(block) || (crop && !ripeOrNoAge(there))) continue;
                     if (!crop && !player.hasCorrectToolForDrops(there)) continue;
@@ -220,6 +246,8 @@ public final class TalentEffects {
             }
         } finally {
             veining = false;
+            extraFor = null;
+            dropsTo = null;
         }
     }
 
@@ -258,15 +286,49 @@ public final class TalentEffects {
         return left;
     }
 
-    /** Damage before armor: arrows of a player hit harder, players take less from mobs. */
+    /** True while thorns damage is dealt, so it does not bounce back again. */
+    private static boolean thorns;
+
+    /**
+     * Damage before armor. Players' hits: projectile_damage and long_shot (arrows), held_damage and execute (melee),
+     * slayer (both, against the listed mobs). Players hit: damage_reduction (from mobs), resist (listed damage types),
+     * thorns (melee hits of mobs).
+     */
     public static float incomingDamage(LivingEntity target, DamageSource source, float amount) {
         if (amount <= 0 || target.level().isClientSide) return amount;
-        if (source.getEntity() instanceof ServerPlayer shooter && source.getDirectEntity() instanceof Projectile) {
-            amount *= (float) (1 + total(shooter, "projectile_damage", def -> true));
+        if (source.getEntity() instanceof ServerPlayer attacker && attacker != target) {
+            Entity direct = source.getDirectEntity();
+            boolean shot = direct instanceof Projectile;
+            boolean melee = direct == attacker;
+            double bonus = 0;
+            if (shot) {
+                bonus += total(attacker, "projectile_damage", def -> true);
+                double steps = Math.min(5, attacker.distanceTo(target) / 10.0);
+                bonus += total(attacker, "long_shot", def -> true) * steps;
+            }
+            if (melee) {
+                ItemStack held = attacker.getMainHandItem();
+                bonus += total(attacker, "held_damage", def -> def.matches(held));
+                if (target.getHealth() <= target.getMaxHealth() * 0.3f) bonus += total(attacker, "execute", def -> true);
+            }
+            if (shot || melee) bonus += total(attacker, "slayer", def -> def.matches(target));
+            if (bonus > 0) amount *= (float) (1 + bonus);
         }
-        if (target instanceof ServerPlayer player && source.getEntity() instanceof LivingEntity attacker
-                && !(attacker instanceof Player)) {
-            amount *= (float) Math.max(0, 1 - total(player, "damage_reduction", def -> true));
+        if (target instanceof ServerPlayer player) {
+            if (source.getEntity() instanceof LivingEntity attacker && !(attacker instanceof Player)) {
+                amount *= (float) Math.max(0, 1 - total(player, "damage_reduction", def -> true));
+                double back = total(player, "thorns", def -> true);
+                if (back > 0 && !thorns && source.getDirectEntity() == attacker && attacker.isAlive()) {
+                    thorns = true;
+                    try {
+                        attacker.hurt(player.damageSources().thorns(player), (float) (amount * back));
+                    } finally {
+                        thorns = false;
+                    }
+                }
+            }
+            double resist = Math.min(0.8, total(player, "resist", def -> def.matches(source)));
+            if (resist > 0) amount *= (float) (1 - resist);
         }
         return amount;
     }
@@ -333,7 +395,7 @@ public final class TalentEffects {
     /** The player's game made a jump in the air: no fall damage from before it, if the talent allows another one. */
     public static void airJump(ServerPlayer player) {
         dev.xardas.nekororpg.RpgPlayer rpg = RpgHolder.of(player);
-        int allowed = (int) Math.round(total(player, "double_jump", def -> true));
+        int allowed = (int) Math.min(MAX_AIR_JUMPS, Math.round(total(player, "double_jump", def -> true)));
         if (rpg.airJumps >= allowed) return;
         rpg.airJumps++;
         player.resetFallDistance();
@@ -342,5 +404,221 @@ public final class TalentEffects {
     /** XP multiplier of a skill (xp_boost talents of that skill). */
     public static double xpBoost(ServerPlayer player, Skill skill) {
         return 1 + total(player, "xp_boost", def -> def.skill == skill);
+    }
+
+    // ----- conditions, potions, hunger, XP
+
+    /** Whether a talent's "when" holds for the player right now. */
+    public static boolean when(ServerPlayer p, TalentDef def) {
+        return switch (def.when) {
+            case "underground" -> p.getY() < p.level().getSeaLevel() && !p.level().canSeeSky(p.blockPosition().above());
+            case "in_water" -> p.isInWater();
+            case "swimming" -> p.isSwimming() || p.isUnderWater();
+            case "holding" -> def.matches(p.getMainHandItem()) || def.matches(p.getOffhandItem());
+            case "sprinting" -> p.isSprinting();
+            case "sneaking" -> p.isShiftKeyDown();
+            case "low_health" -> p.getHealth() <= p.getMaxHealth() * 0.4f;
+            case "riding" -> p.isPassenger();
+            case "burning" -> p.isOnFire();
+            case "breaking" -> {
+                Breaking b = breaking;
+                yield (b != null && b.player == p && (!def.raw.has("blocks") || def.matches(b.state))) || extraFor == p;
+            }
+            default -> true;
+        };
+    }
+
+    /** Effects given by potion talents (refreshed once a second, removed when their condition ends). */
+    public static void potions(ServerPlayer p, Set<net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>> mine) {
+        java.util.Map<net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>, Integer> want = new java.util.HashMap<>();
+        for (TalentState.Active a : RpgHolder.of(p).talents().active(Talents.get(), "potion")) {
+            TalentDef def = a.def();
+            if (def.potions.isEmpty() || !when(p, def)) continue;
+            net.minecraft.resources.ResourceLocation id = net.minecraft.resources.ResourceLocation.tryParse(def.potions.get(0));
+            if (id == null) continue;
+            net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getHolder(id)
+                    .ifPresent(h -> want.merge(h, (int) Math.max(1, Math.round(a.value())), Integer::sum));
+        }
+        for (var h : new ArrayList<>(mine)) {
+            if (want.containsKey(h)) continue;
+            mine.remove(h);
+            net.minecraft.world.effect.MobEffectInstance cur = p.getEffect(h);
+            if (cur != null && cur.isAmbient() && cur.getDuration() <= duration(h)) p.removeEffect(h);
+        }
+        for (var e : want.entrySet()) {
+            var h = e.getKey();
+            int amp = Math.min(4, e.getValue() - 1), dur = duration(h);
+            net.minecraft.world.effect.MobEffectInstance cur = p.getEffect(h);
+            if (cur == null || cur.getAmplifier() < amp || (cur.getAmplifier() == amp && cur.isAmbient() && cur.getDuration() < dur - 20)) {
+                if (cur != null && cur.getAmplifier() < amp) p.removeEffect(h);
+                p.addEffect(new net.minecraft.world.effect.MobEffectInstance(h, dur, amp, true, false, true));
+            }
+            mine.add(h);
+        }
+    }
+
+    /** Night vision flickers in its last 10 seconds, so it is given for longer. */
+    private static int duration(net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect> h) {
+        return h.is(net.minecraft.world.effect.MobEffects.NIGHT_VISION) ? 300 : 60;
+    }
+
+    /** effect_immunity: the listed effects cannot be put on the player. */
+    public static boolean immune(LivingEntity entity, net.minecraft.world.effect.MobEffectInstance effect) {
+        return entity instanceof ServerPlayer p && total(p, "effect_immunity", def -> def.listsPotion(effect.getEffect())) > 0;
+    }
+
+    /** less_hunger: exhaustion the player really gets. */
+    public static float exhaustion(Player player, float amount) {
+        if (!(player instanceof ServerPlayer p) || amount <= 0) return amount;
+        double less = Math.min(0.9, total(p, "less_hunger", def -> when(p, def)));
+        return less > 0 ? (float) (amount * (1 - less)) : amount;
+    }
+
+    /** block_xp: experience orbs from the block the player is breaking. */
+    public static int blockXp(BlockPos pos, int amount) {
+        Breaking b = breaking;
+        if (b == null || amount <= 0 || !pos.equals(b.pos)) return amount;
+        return scaled(b.player, amount, total(b.player, "block_xp", def -> def.matches(b.state)));
+    }
+
+    /** xp_gain: experience points the player picks up. */
+    public static int xpGain(Player player, int amount) {
+        if (!(player instanceof ServerPlayer p) || amount <= 0) return amount;
+        return scaled(p, amount, total(p, "xp_gain", def -> true));
+    }
+
+    /** amount x (1 + bonus), the fraction rounded up by chance. */
+    private static int scaled(ServerPlayer p, int amount, double bonus) {
+        if (bonus <= 0) return amount;
+        double v = amount * (1 + bonus);
+        int whole = (int) v;
+        return whole + (p.getRandom().nextDouble() < v - whole ? 1 : 0);
+    }
+
+    /** arrow_save: whether a bow or crossbow shot keeps its arrow. */
+    public static boolean saveArrow(LivingEntity shooter) {
+        if (!(shooter instanceof ServerPlayer p) || p.isCreative()) return false;
+        double chance = total(p, "arrow_save", def -> true);
+        return chance > 0 && p.getRandom().nextDouble() < chance;
+    }
+
+    // ----- every tick or second (RpgPlayer)
+
+    private static java.lang.reflect.Field pokeRodWait;
+    private static boolean pokeRodLooked;
+
+    /** fish_speed: the cast hook waits less for a bite (vanilla rods and Cobblemon's Poke Rods). */
+    public static void fishing(ServerPlayer p) {
+        net.minecraft.world.entity.projectile.FishingHook hook = p.fishing;
+        if (hook == null) return;
+        double chance = total(p, "fish_speed", def -> true);
+        if (chance <= 0 || p.getRandom().nextDouble() >= chance) return;
+        if (hook.getClass() == net.minecraft.world.entity.projectile.FishingHook.class) {
+            var acc = (dev.xardas.nekororpg.mixin.FishingHookAccessor) hook;
+            if (acc.nekororpg$getTimeUntilLured() > 1) acc.nekororpg$setTimeUntilLured(acc.nekororpg$getTimeUntilLured() - 1);
+            return;
+        }
+        if (!pokeRodLooked) {
+            pokeRodLooked = true;
+            try {
+                java.lang.reflect.Field f = hook.getClass().getDeclaredField("waitCountdown");
+                f.setAccessible(true);
+                pokeRodWait = f;
+            } catch (Exception ignored) {
+                // another mod's hook: no faster bites there
+            }
+        }
+        java.lang.reflect.Field f = pokeRodWait;
+        if (f == null || f.getDeclaringClass() != hook.getClass()) return;
+        try {
+            int wait = f.getInt(hook);
+            if (wait > 1) f.setInt(hook, wait - 1);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** growth_aura: extra growth for the listed crops around the player (value 1.0 = about twice as fast). */
+    public static void growth(ServerPlayer p) {
+        double bonus = total(p, "growth_aura", def -> true);
+        if (bonus <= 0) return;
+        double attempts = bonus * 6;
+        RandomSource random = p.getRandom();
+        int n = (int) attempts + (random.nextDouble() < attempts - (int) attempts ? 1 : 0);
+        ServerLevel level = p.serverLevel();
+        for (int i = 0; i < n; i++) {
+            BlockPos pos = p.blockPosition().offset(random.nextInt(9) - 4, random.nextInt(5) - 2, random.nextInt(9) - 4);
+            BlockState state = level.getBlockState(pos);
+            if (!state.isRandomlyTicking() || total(p, "growth_aura", def -> def.matches(state)) <= 0) continue;
+            state.randomTick(level, pos, random);
+        }
+    }
+
+    /** self_repair: held and worn items mend value points per minute. */
+    public static void repair(ServerPlayer p) {
+        if (RpgHolder.of(p).talents().active(Talents.get(), "self_repair").isEmpty()) return;
+        for (net.minecraft.world.entity.EquipmentSlot slot : net.minecraft.world.entity.EquipmentSlot.values()) {
+            ItemStack stack = p.getItemBySlot(slot);
+            if (stack.isEmpty() || !stack.isDamaged()) continue;
+            double perMinute = total(p, "self_repair", def -> def.matches(stack));
+            if (perMinute > 0 && p.getRandom().nextDouble() < perMinute / 60.0) stack.setDamageValue(stack.getDamageValue() - 1);
+        }
+    }
+
+    // ----- mobs, animals, food, anvil
+
+    /** extra_loot: whether a mob killed by the player drops its loot once more. */
+    public static boolean extraLoot(LivingEntity mob, DamageSource source) {
+        if (mob instanceof Player || !(source.getEntity() instanceof ServerPlayer p)) return false;
+        double chance = total(p, "extra_loot", def -> def.anyEntity() || def.matches(mob));
+        return chance > 0 && p.getRandom().nextDouble() < chance;
+    }
+
+    /** After breeding: breed_cooldown (parents ready sooner) and fast_growth (the baby grows up sooner). */
+    public static void afterBreeding(ServerPlayer p, Animal parent, Animal partner, AgeableMob baby) {
+        double cooldown = Math.min(0.9, total(p, "breed_cooldown", def -> true));
+        if (cooldown > 0) {
+            parent.setAge((int) (parent.getAge() * (1 - cooldown)));
+            partner.setAge((int) (partner.getAge() * (1 - cooldown)));
+        }
+        double growth = Math.min(0.9, total(p, "fast_growth", def -> true));
+        if (growth > 0 && baby != null && baby.getAge() < 0) baby.setAge((int) (baby.getAge() * (1 - growth)));
+    }
+
+    /** well_fed: food gives more hunger and saturation. */
+    public static void ate(Player player, net.minecraft.world.food.FoodProperties food) {
+        if (!(player instanceof ServerPlayer p) || food == null || food.nutrition() <= 0) return;
+        double bonus = total(p, "well_fed", def -> true);
+        if (bonus <= 0) return;
+        double v = food.nutrition() * bonus;
+        int extra = (int) v + (p.getRandom().nextDouble() < v - (int) v ? 1 : 0);
+        if (extra > 0) p.getFoodData().eat(extra, food.saturation() / (2f * food.nutrition()));
+    }
+
+    /** anvil_discount: the level cost of an anvil use (never below 1). */
+    public static int anvilCost(Player player, int cost) {
+        if (!(player instanceof ServerPlayer p) || cost <= 1) return cost;
+        double less = Math.min(0.75, total(p, "anvil_discount", def -> true));
+        return less > 0 ? Math.max(1, (int) Math.round(cost * (1 - less))) : cost;
+    }
+
+    // ----- Cobblemon (called by CobblemonXp)
+
+    /** shiny_chance: the shiny rate (1 in rate) of a Pokemon rolled for this player. */
+    public static float shinyRate(ServerPlayer p, float rate) {
+        double bonus = total(p, "shiny_chance", def -> true);
+        return bonus > 0 ? (float) (rate / (1 + bonus)) : rate;
+    }
+
+    /** friendship: friendship gained by the player's Pokemon. */
+    public static int friendship(ServerPlayer p, int before, int after) {
+        if (after <= before) return after;
+        double bonus = total(p, "friendship", def -> true);
+        return bonus > 0 ? Math.min(255, before + scaled(p, after - before, bonus)) : after;
+    }
+
+    /** capture_chance: whether a failed Poke Ball throw catches after all. */
+    public static boolean rescueCapture(ServerPlayer p) {
+        double chance = total(p, "capture_chance", def -> true);
+        return chance > 0 && p.getRandom().nextDouble() < chance;
     }
 }

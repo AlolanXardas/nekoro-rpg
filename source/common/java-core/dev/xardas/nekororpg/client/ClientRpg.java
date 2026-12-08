@@ -92,7 +92,7 @@ public final class ClientRpg {
             xp.put(skill, now);
             points.put(skill, free.getInt(skill.id));
         }
-        if (data.contains("talent_defs")) TalentEffects.clientTalents = Talents.fromServer(data.getString("talent_defs"));
+        if (data.contains("talent_defs")) TalentEffects.clientTalents = Talents.fromServer(data.getByteArray("talent_defs"));
         if (TalentEffects.clientState == null) TalentEffects.clientState = new TalentState();
         TalentEffects.clientState.load(data.getCompound("talents"));
         known = true;

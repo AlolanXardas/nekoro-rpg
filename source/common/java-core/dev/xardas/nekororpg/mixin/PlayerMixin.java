@@ -50,6 +50,26 @@ public abstract class PlayerMixin {
         }
     }
 
+    /** less_hunger talents. */
+    @org.spongepowered.asm.mixin.injection.ModifyVariable(method = "causeFoodExhaustion", at = @At("HEAD"), argsOnly = true)
+    private float nekororpg$exhaustion(float amount) {
+        return dev.xardas.nekororpg.talent.TalentEffects.exhaustion((Player) (Object) this, amount);
+    }
+
+    /** xp_gain talents. */
+    @org.spongepowered.asm.mixin.injection.ModifyVariable(method = "giveExperiencePoints", at = @At("HEAD"), argsOnly = true)
+    private int nekororpg$xpGain(int amount) {
+        return dev.xardas.nekororpg.talent.TalentEffects.xpGain((Player) (Object) this, amount);
+    }
+
+    /** well_fed talents. */
+    @Inject(method = "eat(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/food/FoodProperties;)Lnet/minecraft/world/item/ItemStack;",
+            at = @At("HEAD"))
+    private void nekororpg$ate(net.minecraft.world.level.Level level, ItemStack stack, net.minecraft.world.food.FoodProperties food,
+                               CallbackInfoReturnable<ItemStack> cir) {
+        dev.xardas.nekororpg.talent.TalentEffects.ate((Player) (Object) this, food);
+    }
+
     @Inject(method = "onEnchantmentPerformed", at = @At("HEAD"))
     private void nekororpg$enchanted(ItemStack stack, int levels, CallbackInfo ci) {
         if ((Object) this instanceof ServerPlayer player && !player.isCreative()) XpEvents.enchanted(player, levels);

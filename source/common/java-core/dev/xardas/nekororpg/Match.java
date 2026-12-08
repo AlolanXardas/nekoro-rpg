@@ -14,12 +14,16 @@ public final class Match {
     private final ResourceLocation id;
     private final TagKey<Block> blockTag;
     private final TagKey<Item> itemTag;
+    private final TagKey<net.minecraft.world.entity.EntityType<?>> entityTag;
+    private final TagKey<net.minecraft.world.damagesource.DamageType> damageTag;
     private final Pattern pattern;
 
     private Match(ResourceLocation id, ResourceLocation tag, Pattern pattern) {
         this.id = id;
         this.blockTag = tag == null ? null : TagKey.create(Registries.BLOCK, tag);
         this.itemTag = tag == null ? null : TagKey.create(Registries.ITEM, tag);
+        this.entityTag = tag == null ? null : TagKey.create(Registries.ENTITY_TYPE, tag);
+        this.damageTag = tag == null ? null : TagKey.create(Registries.DAMAGE_TYPE, tag);
         this.pattern = pattern;
     }
 
@@ -49,6 +53,16 @@ public final class Match {
     public boolean testItem(Holder<Item> item) {
         if (itemTag != null) return item.is(itemTag);
         return test(item.unwrapKey().map(k -> k.location()).orElse(null));
+    }
+
+    public boolean testEntity(Holder<net.minecraft.world.entity.EntityType<?>> type) {
+        if (entityTag != null) return type.is(entityTag);
+        return test(type.unwrapKey().map(k -> k.location()).orElse(null));
+    }
+
+    public boolean testDamage(Holder<net.minecraft.world.damagesource.DamageType> type) {
+        if (damageTag != null) return type.is(damageTag);
+        return test(type.unwrapKey().map(k -> k.location()).orElse(null));
     }
 
     private boolean test(ResourceLocation key) {

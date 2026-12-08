@@ -89,9 +89,72 @@ public final class CobblemonXp {
                     XpEvents.battleExp(player, (Integer) call(gainedExp, event));
                 }
             });
+            talents(loader, events, normal, owner);
             NekoroRPG.LOGGER.info("Nekoro RPG: Cobblemon found, Taming is on");
         } catch (Throwable t) {
             NekoroRPG.LOGGER.warn("Nekoro RPG: Cobblemon found, but its events could not be used; Taming gets no XP", t);
+        }
+    }
+
+    /** Taming talents: shiny_chance, friendship, capture_chance. Each part is skipped alone if Cobblemon changed it. */
+    private static void talents(ClassLoader loader, Class<?> events, Object normal, Method owner) {
+        try {
+            Class<?> shinyEvent = Class.forName("com.cobblemon.mod.common.api.events.pokemon.ShinyChanceCalculationEvent", true, loader);
+            Class<?> function3 = Class.forName("kotlin.jvm.functions.Function3", true, loader);
+            Method add = shinyEvent.getMethod("addModificationFunction", function3);
+            Object rate = java.lang.reflect.Proxy.newProxyInstance(function3.getClassLoader(), new Class<?>[] {function3}, (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "invoke":
+                        float chance = ((Number) args[0]).floatValue();
+                        return args[1] instanceof ServerPlayer player
+                                ? dev.xardas.nekororpg.talent.TalentEffects.shinyRate(player, chance) : chance;
+                    case "hashCode":
+                        return System.identityHashCode(proxy);
+                    case "equals":
+                        return proxy == args[0];
+                    default:
+                        return "NekoroRPG shiny_chance";
+                }
+            });
+            subscribe(events, "SHINY_CHANCE_CALCULATION", normal, event -> call(add, event, rate));
+        } catch (Throwable t) {
+            NekoroRPG.LOGGER.warn("Nekoro RPG: the shiny chance talents do nothing with this Cobblemon", t);
+        }
+        try {
+            Class<?> friendship = Class.forName("com.cobblemon.mod.common.api.events.pokemon.FriendshipUpdatedEvent", true, loader);
+            Method pokemon = friendship.getMethod("getPokemon");
+            Method next = friendship.getMethod("getNewFriendship");
+            Method set = friendship.getMethod("setNewFriendship", int.class);
+            Method current = Class.forName("com.cobblemon.mod.common.pokemon.Pokemon", true, loader).getMethod("getFriendship");
+            subscribe(events, "FRIENDSHIP_UPDATED", normal, event -> {
+                Object p = call(pokemon, event);
+                if (p == null || !(call(owner, p) instanceof ServerPlayer player)) return;
+                int before = (Integer) call(current, p), after = (Integer) call(next, event);
+                int changed = dev.xardas.nekororpg.talent.TalentEffects.friendship(player, before, after);
+                if (changed != after) call(set, event, changed);
+            });
+        } catch (Throwable t) {
+            NekoroRPG.LOGGER.warn("Nekoro RPG: the friendship talents do nothing with this Cobblemon", t);
+        }
+        try {
+            Class<?> capture = Class.forName("com.cobblemon.mod.common.api.events.pokeball.PokeBallCaptureCalculatedEvent", true, loader);
+            Method thrower = capture.getMethod("getThrower");
+            Method result = capture.getMethod("getCaptureResult");
+            Class<?> context = Class.forName("com.cobblemon.mod.common.api.pokeball.catching.CaptureContext", true, loader);
+            Method setResult = capture.getMethod("setCaptureResult", context);
+            Method success = context.getMethod("isSuccessfulCapture");
+            Object companion = context.getField("Companion").get(null);
+            Method successful = companion.getClass().getMethod("successful", boolean.class);
+            subscribe(events, "POKE_BALL_CAPTURE_CALCULATED", normal, event -> {
+                if (!(call(thrower, event) instanceof ServerPlayer player)) return;
+                Object r = call(result, event);
+                if (r == null || Boolean.TRUE.equals(call(success, r))) return;
+                if (dev.xardas.nekororpg.talent.TalentEffects.rescueCapture(player)) {
+                    call(setResult, event, call(successful, companion, false));
+                }
+            });
+        } catch (Throwable t) {
+            NekoroRPG.LOGGER.warn("Nekoro RPG: the capture talents do nothing with this Cobblemon", t);
         }
     }
 

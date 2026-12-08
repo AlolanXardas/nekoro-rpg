@@ -11,9 +11,26 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.item.ItemStack;
 
-/** Enchanting XP from the anvil (levels spent). */
+/** Enchanting XP from the anvil (levels spent); refund_levels and anvil_discount talents. */
 @Mixin(AnvilMenu.class)
-public abstract class AnvilMenuMixin {
+public abstract class AnvilMenuMixin extends net.minecraft.world.inventory.ItemCombinerMenu {
+    @org.spongepowered.asm.mixin.Shadow
+    @org.spongepowered.asm.mixin.Final
+    private net.minecraft.world.inventory.DataSlot cost;
+
+    private AnvilMenuMixin(net.minecraft.world.inventory.MenuType<?> type, int id, net.minecraft.world.entity.player.Inventory inventory,
+                           net.minecraft.world.inventory.ContainerLevelAccess access) {
+        super(type, id, inventory, access);
+    }
+
+    /** anvil_discount talents: a lower level cost, worked out by the server (the menu syncs it to the player). */
+    @Inject(method = "createResult", at = @At("RETURN"))
+    private void nekororpg$discount(CallbackInfo ci) {
+        int before = cost.get();
+        int after = dev.xardas.nekororpg.talent.TalentEffects.anvilCost(player, before);
+        if (after != before) cost.set(after);
+    }
+
     @Inject(method = "onTake", at = @At("HEAD"))
     private void nekororpg$anvil(Player player, ItemStack stack, CallbackInfo ci) {
         nekororpg$refund = 0;
